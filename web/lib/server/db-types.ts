@@ -69,10 +69,53 @@ export type Database = {
         }
         Relationships: []
       }
+      inventory_snapshots: {
+        Row: {
+          id: string
+          matched_asset: Json | null
+          order_pda: string
+          raw_hash: string | null
+          side: string
+          status: string
+          steam_id64: string
+          taken_at: string
+        }
+        Insert: {
+          id?: string
+          matched_asset?: Json | null
+          order_pda: string
+          raw_hash?: string | null
+          side: string
+          status: string
+          steam_id64: string
+          taken_at?: string
+        }
+        Update: {
+          id?: string
+          matched_asset?: Json | null
+          order_pda?: string
+          raw_hash?: string | null
+          side?: string
+          status?: string
+          steam_id64?: string
+          taken_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inventory_snapshots_order_pda_fkey"
+            columns: ["order_pda"]
+            isOneToOne: false
+            referencedRelation: "listings"
+            referencedColumns: ["order_pda"]
+          },
+        ]
+      }
       listings: {
         Row: {
           amount_units: number
+          category: string
           created_at: string
+          cs2_item: Json | null
           description: string | null
           id: string
           listing_hash: string | null
@@ -85,7 +128,9 @@ export type Database = {
         }
         Insert: {
           amount_units: number
+          category?: string
           created_at?: string
+          cs2_item?: Json | null
           description?: string | null
           id?: string
           listing_hash?: string | null
@@ -98,7 +143,9 @@ export type Database = {
         }
         Update: {
           amount_units?: number
+          category?: string
           created_at?: string
+          cs2_item?: Json | null
           description?: string | null
           id?: string
           listing_hash?: string | null
@@ -141,12 +188,39 @@ export type Database = {
         }
         Relationships: []
       }
+      orders: {
+        Row: {
+          buyer_trade_url: string | null
+          order_pda: string
+          trade_offer_id: string | null
+        }
+        Insert: {
+          buyer_trade_url?: string | null
+          order_pda: string
+          trade_offer_id?: string | null
+        }
+        Update: {
+          buyer_trade_url?: string | null
+          order_pda?: string
+          trade_offer_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "orders_order_pda_fkey"
+            columns: ["order_pda"]
+            isOneToOne: true
+            referencedRelation: "listings"
+            referencedColumns: ["order_pda"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           created_at: string
           display_name: string | null
           email: string | null
           privy_user_id: string
+          steam_id64: string | null
           wallet_pubkey: string
         }
         Insert: {
@@ -154,6 +228,7 @@ export type Database = {
           display_name?: string | null
           email?: string | null
           privy_user_id: string
+          steam_id64?: string | null
           wallet_pubkey: string
         }
         Update: {
@@ -161,6 +236,7 @@ export type Database = {
           display_name?: string | null
           email?: string | null
           privy_user_id?: string
+          steam_id64?: string | null
           wallet_pubkey?: string
         }
         Relationships: []
