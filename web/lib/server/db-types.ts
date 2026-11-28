@@ -319,6 +319,35 @@ export type Database = {
         }
         Relationships: []
       }
+      steam_openid_links: {
+        Row: {
+          expires_at: string
+          privy_user_id: string
+          return_to: string
+          state: string
+        }
+        Insert: {
+          expires_at: string
+          privy_user_id: string
+          return_to: string
+          state: string
+        }
+        Update: {
+          expires_at?: string
+          privy_user_id?: string
+          return_to?: string
+          state?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "steam_openid_links_privy_user_id_fkey"
+            columns: ["privy_user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["privy_user_id"]
+          },
+        ]
+      }
     }
     Views: {
       metrics: {
@@ -346,6 +375,10 @@ export type Database = {
       }
     }
     Functions: {
+      finish_steam_openid_link: {
+        Args: { p_state: string; p_steam_id64: string }
+        Returns: string | null
+      }
       increment_sponsor_usage: {
         Args: { p_day: string; p_user: string }
         Returns: number
