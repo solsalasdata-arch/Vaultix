@@ -31,6 +31,7 @@ const ctx: SponsorContext = {
   userPubkeys: [seller.publicKey.toBase58()],
   programId,
   usdcMint,
+  readOrder: async () => null,
 };
 
 /** A vaultix instruction with the IDL's accounts, overriding some by name. */
@@ -53,7 +54,7 @@ function ataCreateIdempotent(owner: PublicKey, mint: PublicKey = usdcMint, payer
     programId: ASSOCIATED_TOKEN_PROGRAM_ID,
     keys: [
       { pubkey: payer, isSigner: true, isWritable: true },
-      { pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true },
+      { pubkey: associatedTokenAddress(owner, mint), isSigner: false, isWritable: true },
       { pubkey: owner, isSigner: false, isWritable: false },
       { pubkey: mint, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
@@ -76,9 +77,25 @@ function createOrderTx() {
   ]);
 }
 
-function expectRejected(fn: () => unknown, pattern?: RegExp) {
+const settlementOrder = Keypair.generate().publicKey;
+type Settlement = "refund_unshipped" | "release" | "confirm_receipt";
+
+function settlementIx(name: Settlement, owner: PublicKey) {
+  return vaultixIx(name, {
+    order: settlementOrder,
+    mint: usdcMint,
+    token_program: TOKEN_PROGRAM_ID,
+    ...(name === "refund_unshipped"
+      ? { buyer_token: associatedTokenAddress(owner, usdcMint) }
+      : { seller_token: associatedTokenAddress(owner, usdcMint), buyer: seller.publicKey }),
+  });
+}
+
+const settlementAccount = { mint: usdcMint, seller: stranger.publicKey, buyer: seller.publicKey };
+
+async function expectRejected(fn: () => unknown, pattern?: RegExp) {
   try {
-    fn();
+    await fn();
   } catch (err) {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("bad_request");
@@ -89,125 +106,182 @@ function expectRejected(fn: () => unknown, pattern?: RegExp) {
 }
 
 describe("validateSponsoredTx: valid transactions", () => {
-  it("accepts the seller's ATA + create_order with the fee payer as rent payer", () => {
-    expect(validateSponsoredTx(createOrderTx(), ctx)).toEqual(["create_order"]);
+  it("accepts the seller's ATA + create_order with the fee payer as rent payer", async () => {
+    await expect(validateSponsoredTx(createOrderTx(), ctx)).resolves.toEqual(["create_order"]);
   });
 
-  it("accepts pay with compute budget instructions within the caps", () => {
+  it("accepts pay with compute budget instructions within the caps", async () => {
     const t = tx([
       ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
       ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
       vaultixIx("pay", { buyer: seller.publicKey }),
     ]);
-    expect(validateSponsoredTx(t, ctx)).toEqual(["pay"]);
+    await expect(validateSponsoredTx(t, ctx)).resolves.toEqual(["pay"]);
   });
 
-  it("accepts permissionless release and close_order refunding the fee payer", () => {
-    expect(validateSponsoredTx(tx([vaultixIx("release")], []), ctx)).toEqual(["release"]);
+  it("accepts permissionless release and close_order refunding the fee payer", async () => {
+    await expect(validateSponsoredTx(tx([vaultixIx("release")], []), ctx)).resolves.toEqual(["release"]);
     const close = vaultixIx("close_order", { caller: seller.publicKey, rent_payer: feePayer.publicKey });
-    expect(validateSponsoredTx(tx([close]), ctx)).toEqual(["close_order"]);
+    await expect(validateSponsoredTx(tx([close]), ctx)).resolves.toEqual(["close_order"]);
   });
 
-  it("round-trips through the wire format", () => {
+  it("round-trips through the wire format", async () => {
     const wire = createOrderTx().serialize({ requireAllSignatures: false }).toString("base64");
-    expect(validateSponsoredTx(decodeTransaction(wire), ctx)).toEqual(["create_order"]);
+    await expect(validateSponsoredTx(decodeTransaction(wire), ctx)).resolves.toEqual(["create_order"]);
   });
 });
 
 describe("validateSponsoredTx: rule 1 (signers)", () => {
-  it("rejects a signer that is not one of the user's accounts", () => {
+  it("rejects a signer that is not one of the user's accounts", async () => {
     const t = tx([vaultixIx("pay", { buyer: stranger.publicKey })], [stranger]);
-    expectRejected(() => validateSponsoredTx(t, ctx), /no es tuya/);
+    await expectRejected(() => validateSponsoredTx(t, ctx), /no es tuya/);
   });
 
-  it("rejects a missing user signature", () => {
+  it("rejects a missing user signature", async () => {
     const t = tx([vaultixIx("pay", { buyer: seller.publicKey })], []);
-    expectRejected(() => validateSponsoredTx(t, ctx), /falta tu firma/);
+    await expectRejected(() => validateSponsoredTx(t, ctx), /falta tu firma/);
   });
 
-  it("rejects a signature that doesn't match the message", () => {
+  it("rejects a signature that doesn't match the message", async () => {
     const t = tx([vaultixIx("pay", { buyer: seller.publicKey })]);
     const sig = t.signatures.find((s) => s.publicKey.equals(seller.publicKey))!;
     sig.signature = Buffer.alloc(64, 7);
-    expectRejected(() => validateSponsoredTx(t, ctx), /firma inválida/);
+    await expectRejected(() => validateSponsoredTx(t, ctx), /firma inválida/);
   });
 
-  it("rejects a transaction whose fee payer is not ours, or already co-signed", () => {
+  it("rejects a transaction whose fee payer is not ours, or already co-signed", async () => {
     const other = tx([vaultixIx("pay", { buyer: seller.publicKey })], [seller], seller.publicKey);
-    expectRejected(() => validateSponsoredTx(other, ctx), /comisión/);
+    await expectRejected(() => validateSponsoredTx(other, ctx), /comisión/);
     const preSigned = tx([vaultixIx("pay", { buyer: seller.publicKey })], [seller, feePayer]);
-    expectRejected(() => validateSponsoredTx(preSigned, ctx), /ya viene firmada/);
+    await expectRejected(() => validateSponsoredTx(preSigned, ctx), /ya viene firmada/);
   });
 });
 
 describe("validateSponsoredTx: rule 2 (fee payer only pays rent)", () => {
-  it("rejects a SOL transfer out of the fee payer", () => {
+  it("rejects a SOL transfer out of the fee payer", async () => {
     const drain = SystemProgram.transfer({
       fromPubkey: feePayer.publicKey,
       toPubkey: stranger.publicKey,
       lamports: 1_000_000_000,
     });
-    expectRejected(() => validateSponsoredTx(tx([drain, vaultixIx("release")], []), ctx));
+    await expectRejected(() => validateSponsoredTx(tx([drain, vaultixIx("release")], []), ctx));
   });
 
-  it("rejects the fee payer in any vaultix slot other than payer / rent_payer", () => {
+  it("rejects the fee payer in any vaultix slot other than payer / rent_payer", async () => {
     const asBuyer = tx([vaultixIx("pay", { buyer: feePayer.publicKey, buyer_token: Keypair.generate().publicKey })], []);
-    expectRejected(() => validateSponsoredTx(asBuyer, ctx), /cuenta que paga/);
+    await expectRejected(() => validateSponsoredTx(asBuyer, ctx), /cuenta que paga/);
     const asSellerToken = tx([vaultixIx("release", { seller_token: feePayer.publicKey })], []);
-    expectRejected(() => validateSponsoredTx(asSellerToken, ctx), /cuenta que paga/);
+    await expectRejected(() => validateSponsoredTx(asSellerToken, ctx), /cuenta que paga/);
     const asCaller = tx([vaultixIx("close_order", { caller: feePayer.publicKey })], []);
-    expectRejected(() => validateSponsoredTx(asCaller, ctx), /cuenta que paga/);
+    await expectRejected(() => validateSponsoredTx(asCaller, ctx), /cuenta que paga/);
   });
 
-  it("rejects ATAs for another mint, another owner, or owned by the fee payer", () => {
+  it("rejects ATAs for another mint, another owner, or owned by the fee payer", async () => {
     const otherMint = tx([ataCreateIdempotent(seller.publicKey, Keypair.generate().publicKey), vaultixIx("release")], []);
-    expectRejected(() => validateSponsoredTx(otherMint, ctx), /otro token/);
-    const otherOwner = tx([ataCreateIdempotent(stranger.publicKey), vaultixIx("release")], []);
-    expectRejected(() => validateSponsoredTx(otherOwner, ctx), /otra persona/);
+    await expectRejected(() => validateSponsoredTx(otherMint, ctx), /otro token/);
+    const otherOwner = tx([ataCreateIdempotent(stranger.publicKey), settlementIx("release", stranger.publicKey)], []);
+    await expectRejected(() => validateSponsoredTx(otherOwner, ctx), /otra persona/);
+  });
+});
+
+describe("validateSponsoredTx: settlement account recovery", () => {
+  it.each(["release", "confirm_receipt", "refund_unshipped"] as const)(
+    "accepts %s with the order recipient's canonical USDC account",
+    async (name) => {
+      const owner = name === "refund_unshipped" ? settlementAccount.buyer : settlementAccount.seller;
+      const readOrder = vi.fn(async () => settlementAccount);
+      const t = tx([ataCreateIdempotent(owner), settlementIx(name, owner)], name === "confirm_receipt" ? [seller] : []);
+      await expect(validateSponsoredTx(t, { ...ctx, readOrder })).resolves.toEqual([name]);
+      expect(readOrder).toHaveBeenCalledExactlyOnceWith(settlementOrder);
+    },
+  );
+
+  it("rejects a canonical ATA owned by the caller if the order names somebody else", async () => {
+    const t = tx([ataCreateIdempotent(seller.publicKey), settlementIx("release", seller.publicKey)], []);
+    await expectRejected(() => validateSponsoredTx(t, { ...ctx, readOrder: async () => settlementAccount }), /otra persona/);
+  });
+
+  it("rejects a configured USDC mint that doesn't match the order's mint", async () => {
+    const account = { ...settlementAccount, mint: Keypair.generate().publicKey };
+    const owner = settlementAccount.seller;
+    const t = tx([ataCreateIdempotent(owner), settlementIx("release", owner)], []);
+    await expectRejected(() => validateSponsoredTx(t, { ...ctx, readOrder: async () => account }), /otro token/);
+  });
+
+  it("rejects a noncanonical ATA and a different token program before reading the order", async () => {
+    const owner = settlementAccount.seller;
+    const readOrder = vi.fn(async () => settlementAccount);
+    const wrongAddress = ataCreateIdempotent(owner);
+    wrongAddress.keys[1].pubkey = Keypair.generate().publicKey;
+    await expectRejected(
+      () => validateSponsoredTx(tx([wrongAddress, settlementIx("release", owner)], []), { ...ctx, readOrder }),
+      /distinta del destino/,
+    );
+    const wrongProgram = settlementIx("release", owner);
+    wrongProgram.keys.at(-1)!.pubkey = Keypair.generate().publicKey;
+    await expectRejected(
+      () => validateSponsoredTx(tx([ataCreateIdempotent(owner), wrongProgram], []), { ...ctx, readOrder }),
+      /programa de tokens/,
+    );
+    expect(readOrder).not.toHaveBeenCalled();
+  });
+
+  it("rejects extra ATA creations, an ATA after settlement, and non-idempotent creation", async () => {
+    const owner = settlementAccount.seller;
+    const ata = ataCreateIdempotent(owner);
+    const release = settlementIx("release", owner);
+    const readOrder = vi.fn(async () => settlementAccount);
+    const policy = { ...ctx, readOrder };
+    await expectRejected(() => validateSponsoredTx(tx([ata, ataCreateIdempotent(seller.publicKey), release], []), policy), /solo se puede crear/);
+    await expectRejected(() => validateSponsoredTx(tx([release, ata], []), policy), /antes de liquidar/);
+    const nonIdempotent = ataCreateIdempotent(owner);
+    nonIdempotent.data = Buffer.alloc(0);
+    await expectRejected(() => validateSponsoredTx(tx([nonIdempotent, release], []), policy), /idempotente/);
+    expect(readOrder).not.toHaveBeenCalled();
   });
 });
 
 describe("validateSponsoredTx: rule 3 (allowlist)", () => {
-  it("rejects programs outside the allowlist", () => {
+  it("rejects programs outside the allowlist", async () => {
     const memo = new TransactionInstruction({
       programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
       keys: [],
       data: Buffer.from("hola"),
     });
-    expectRejected(() => validateSponsoredTx(tx([memo, vaultixIx("release")], []), ctx), /programa no permitido/);
+    await expectRejected(() => validateSponsoredTx(tx([memo, vaultixIx("release")], []), ctx), /programa no permitido/);
   });
 
-  it("rejects vaultix instructions that are not sponsored", () => {
+  it("rejects vaultix instructions that are not sponsored", async () => {
     for (const name of ["resolve_dispute", "initialize_config", "update_config"]) {
       const signerName = name === "resolve_dispute" ? "arbiter" : "admin";
       const t = tx([vaultixIx(name, { [signerName]: seller.publicKey })]);
-      expectRejected(() => validateSponsoredTx(t, ctx), /instrucción no permitida/);
+      await expectRejected(() => validateSponsoredTx(t, ctx), /instrucción no permitida/);
     }
   });
 
-  it("rejects a known discriminator with extra accounts", () => {
+  it("rejects a known discriminator with extra accounts", async () => {
     const ix = vaultixIx("release");
     ix.keys.push({ pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true });
-    expectRejected(() => validateSponsoredTx(tx([ix], []), ctx), /cuentas inesperadas/);
+    await expectRejected(() => validateSponsoredTx(tx([ix], []), ctx), /cuentas inesperadas/);
   });
 
-  it("caps compute budget so priority fees can't drain the fee payer", () => {
+  it("caps compute budget so priority fees can't drain the fee payer", async () => {
     const pricey = tx([ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_001 }), vaultixIx("release")], []);
-    expectRejected(() => validateSponsoredTx(pricey, ctx), /prioridad/);
+    await expectRejected(() => validateSponsoredTx(pricey, ctx), /prioridad/);
     const big = tx([ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), vaultixIx("release")], []);
-    expectRejected(() => validateSponsoredTx(big, ctx), /límite de cómputo/);
+    await expectRejected(() => validateSponsoredTx(big, ctx), /límite de cómputo/);
     const heap = tx([ComputeBudgetProgram.requestHeapFrame({ bytes: 256 * 1024 }), vaultixIx("release")], []);
-    expectRejected(() => validateSponsoredTx(heap, ctx), /no permitida/);
+    await expectRejected(() => validateSponsoredTx(heap, ctx), /no permitida/);
   });
 
-  it("rejects transactions with no vaultix instruction", () => {
-    expectRejected(() => validateSponsoredTx(tx([ataCreateIdempotent(seller.publicKey)], []), ctx), /ninguna operación/);
+  it("rejects transactions with no vaultix instruction", async () => {
+    await expectRejected(() => validateSponsoredTx(tx([ataCreateIdempotent(seller.publicKey)], []), ctx), /ninguna operación/);
   });
 
-  it("rejects garbage on the wire", () => {
-    expectRejected(() => decodeTransaction("not base64 at all"));
-    expectRejected(() => decodeTransaction(""));
-    expectRejected(() => decodeTransaction(42));
+  it("rejects garbage on the wire", async () => {
+    await expectRejected(() => decodeTransaction("not base64 at all"));
+    await expectRejected(() => decodeTransaction(""));
+    await expectRejected(() => decodeTransaction(42));
   });
 });
 
@@ -222,7 +296,12 @@ describe("createSponsor: rule 4 (daily limit) and sending", () => {
 
   type SendFn = (raw: Buffer) => Promise<string>;
 
-  function setup(count: number, send = vi.fn<SendFn>(async () => "sig123"), verifyRpc = async () => {}) {
+  function setup(
+    count: number,
+    send = vi.fn<SendFn>(async () => "sig123"),
+    verifyRpc = async () => {},
+    readOrder = ctx.readOrder,
+  ) {
     const incrementUsage = vi.fn(async () => count);
     const sponsor = createSponsor({
       feePayer,
@@ -230,6 +309,7 @@ describe("createSponsor: rule 4 (daily limit) and sending", () => {
       usdcMint,
       dailyLimit: 20,
       verifyRpc,
+      readOrder,
       incrementUsage,
       send,
       now: () => new Date("2026-11-05T23:59:59Z"),
@@ -243,6 +323,16 @@ describe("createSponsor: rule 4 (daily limit) and sending", () => {
     expect(incrementUsage).toHaveBeenCalledWith("did:privy:ana", "2026-11-05");
     const sent = Transaction.from(send.mock.calls[0][0]);
     expect(sent.verifySignatures(true)).toBe(true);
+  });
+
+  it("looks up the order before co-signing a permissionless refund with an ATA", async () => {
+    const readOrder = vi.fn(async () => settlementAccount);
+    const { sponsor, send } = setup(1, undefined, undefined, readOrder);
+    const owner = settlementAccount.buyer;
+    const t = tx([ataCreateIdempotent(owner), settlementIx("refund_unshipped", owner)], []);
+    await expect(sponsor(user, t.serialize({ requireAllSignatures: false }).toString("base64"))).resolves.toEqual({ signature: "sig123" });
+    expect(readOrder).toHaveBeenCalledExactlyOnceWith(settlementOrder);
+    expect(Transaction.from(send.mock.calls[0][0]).verifySignatures(true)).toBe(true);
   });
 
   it("does not co-sign, consume quota or send when the RPC cluster does not match", async () => {
@@ -309,54 +399,54 @@ function transferOut({
 }
 
 describe("validateSponsoredTx: withdrawals", () => {
-  it("accepts creating the destination's USDC account and a transfer out of your own", () => {
-    expect(validateSponsoredTx(tx([destinationAtaCreate(), transferOut()]), ctx)).toEqual([WITHDRAW_USDC]);
+  it("accepts creating the destination's USDC account and a transfer out of your own", async () => {
+    await expect(validateSponsoredTx(tx([destinationAtaCreate(), transferOut()]), ctx)).resolves.toEqual([WITHDRAW_USDC]);
   });
 
-  it("accepts a transfer to an account that already exists", () => {
-    expect(validateSponsoredTx(tx([transferOut()]), ctx)).toEqual([WITHDRAW_USDC]);
+  it("accepts a transfer to an account that already exists", async () => {
+    await expect(validateSponsoredTx(tx([transferOut()]), ctx)).resolves.toEqual([WITHDRAW_USDC]);
   });
 
-  it("rejects less than the minimum (dust would drain the fee payer through account rent)", () => {
-    expectRejected(() => validateSponsoredTx(tx([destinationAtaCreate(), transferOut({ amount: 999_999n })]), ctx), /mínimo/);
+  it("rejects less than the minimum (dust would drain the fee payer through account rent)", async () => {
+    await expectRejected(() => validateSponsoredTx(tx([destinationAtaCreate(), transferOut({ amount: 999_999n })]), ctx), /mínimo/);
   });
 
-  it("rejects money that doesn't come from the caller's own USDC account", () => {
-    expectRejected(() => validateSponsoredTx(tx([transferOut({ source: usdcAta(stranger.publicKey) })]), ctx), /tu cuenta/);
+  it("rejects money that doesn't come from the caller's own USDC account", async () => {
+    await expectRejected(() => validateSponsoredTx(tx([transferOut({ source: usdcAta(stranger.publicKey) })]), ctx), /tu cuenta/);
   });
 
-  it("rejects another token and wrong decimals", () => {
+  it("rejects another token and wrong decimals", async () => {
     const otherMint = Keypair.generate().publicKey;
-    expectRejected(
+    await expectRejected(
       () => validateSponsoredTx(tx([transferOut({ mint: otherMint, source: usdcAta(seller.publicKey, otherMint) })]), ctx),
       /USDC/,
     );
-    expectRejected(() => validateSponsoredTx(tx([transferOut({ decimals: 9 })]), ctx), /decimales/);
+    await expectRejected(() => validateSponsoredTx(tx([transferOut({ decimals: 9 })]), ctx), /decimales/);
   });
 
-  it("rejects sending to the same account", () => {
-    expectRejected(() => validateSponsoredTx(tx([transferOut({ destination: usdcAta(seller.publicKey) })]), ctx), /misma cuenta/);
+  it("rejects sending to the same account", async () => {
+    await expectRejected(() => validateSponsoredTx(tx([transferOut({ destination: usdcAta(seller.publicKey) })]), ctx), /misma cuenta/);
   });
 
-  it("rejects creating an account that isn't the destination", () => {
+  it("rejects creating an account that isn't the destination", async () => {
     const other = Keypair.generate().publicKey;
-    expectRejected(
+    await expectRejected(
       () => validateSponsoredTx(tx([destinationAtaCreate(other, usdcAta(other)), transferOut()]), ctx),
       /destino/,
     );
   });
 
-  it("rejects two transfers, or a withdrawal mixed with a Vaultix instruction", () => {
-    expectRejected(() => validateSponsoredTx(tx([transferOut(), transferOut()]), ctx), /una transferencia/);
-    expectRejected(
+  it("rejects two transfers, or a withdrawal mixed with a Vaultix instruction", async () => {
+    await expectRejected(() => validateSponsoredTx(tx([transferOut(), transferOut()]), ctx), /una transferencia/);
+    await expectRejected(
       () => validateSponsoredTx(tx([transferOut(), vaultixIx("pay", { buyer: seller.publicKey })]), ctx),
       /no permitido/,
     );
   });
 
-  it("rejects the fee payer as the source of the money", () => {
+  it("rejects the fee payer as the source of the money", async () => {
     const t = tx([transferOut({ from: feePayer.publicKey })], [feePayer]);
-    expectRejected(() => validateSponsoredTx(t, ctx));
+    await expectRejected(() => validateSponsoredTx(t, ctx));
   });
 });
 
@@ -378,6 +468,7 @@ describe("createSponsor: withdrawal daily cap", () => {
       usdcMint,
       dailyLimit: 20,
       verifyRpc: async () => {},
+      readOrder: ctx.readOrder,
       incrementUsage,
       send,
       now: () => new Date("2026-11-09T12:00:00Z"),

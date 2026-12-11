@@ -49,6 +49,12 @@ function bs58Bytes(bytes: Uint8Array): string {
   return utils.bytes.bs58.encode(bytes);
 }
 
+function recipientAta(payer: PublicKey, owner: PublicKey, mint: PublicKey, tokenProgram: PublicKey) {
+  const address = associatedTokenAddress(owner, mint, tokenProgram);
+  const create = createAssociatedTokenAccountIdempotentInstruction(payer, address, owner, mint, tokenProgram);
+  return { address, create };
+}
+
 export interface AnchorClientOptions {
   connection: Connection;
   feePayer: PublicKey;
@@ -188,6 +194,7 @@ export class AnchorVaultixClient implements VaultixClient {
 
   async buildConfirmReceiptTx(p: BuildConfirmReceiptParams): Promise<Transaction> {
     const { order, mint, tokenProgram, config } = await this.orderContext(p.order);
+    const sellerAta = recipientAta(this.feePayer, order.seller, mint, tokenProgram);
     const ix = await this.program.methods
       .confirmReceipt()
       .accountsStrict({
@@ -196,16 +203,17 @@ export class AnchorVaultixClient implements VaultixClient {
         config: configPda(this.programId),
         mint,
         vault: associatedTokenAddress(p.order, mint, tokenProgram),
-        sellerToken: associatedTokenAddress(order.seller, mint, tokenProgram),
+        sellerToken: sellerAta.address,
         treasury: config.treasury,
         tokenProgram,
       })
       .instruction();
-    return this.tx([ix]);
+    return this.tx([sellerAta.create, ix]);
   }
 
   async buildReleaseTx(p: BuildPermissionlessParams): Promise<Transaction> {
     const { order, mint, tokenProgram, config } = await this.orderContext(p.order);
+    const sellerAta = recipientAta(this.feePayer, order.seller, mint, tokenProgram);
     const ix = await this.program.methods
       .release()
       .accountsStrict({
@@ -213,27 +221,28 @@ export class AnchorVaultixClient implements VaultixClient {
         config: configPda(this.programId),
         mint,
         vault: associatedTokenAddress(p.order, mint, tokenProgram),
-        sellerToken: associatedTokenAddress(order.seller, mint, tokenProgram),
+        sellerToken: sellerAta.address,
         treasury: config.treasury,
         tokenProgram,
       })
       .instruction();
-    return this.tx([ix]);
+    return this.tx([sellerAta.create, ix]);
   }
 
   async buildRefundUnshippedTx(p: BuildPermissionlessParams): Promise<Transaction> {
     const { order, mint, tokenProgram } = await this.orderContext(p.order);
+    const buyerAta = recipientAta(this.feePayer, this.buyerOf(order), mint, tokenProgram);
     const ix = await this.program.methods
       .refundUnshipped()
       .accountsStrict({
         order: p.order,
         mint,
         vault: associatedTokenAddress(p.order, mint, tokenProgram),
-        buyerToken: associatedTokenAddress(this.buyerOf(order), mint, tokenProgram),
+        buyerToken: buyerAta.address,
         tokenProgram,
       })
       .instruction();
-    return this.tx([ix]);
+    return this.tx([buyerAta.create, ix]);
   }
 
   async buildOpenDisputeTx(p: BuildOpenDisputeParams): Promise<Transaction> {
@@ -254,6 +263,8 @@ export class AnchorVaultixClient implements VaultixClient {
 
   async buildResolveDisputeTx(p: BuildResolveDisputeParams): Promise<Transaction> {
     const { order, mint, tokenProgram, config } = await this.orderContext(p.order);
+    const buyerAta = recipientAta(p.arbiter, this.buyerOf(order), mint, tokenProgram);
+    const sellerAta = recipientAta(p.arbiter, order.seller, mint, tokenProgram);
     const ix = await this.program.methods
       .resolveDispute(p.buyerShareBps)
       .accountsStrict({
@@ -262,14 +273,14 @@ export class AnchorVaultixClient implements VaultixClient {
         order: p.order,
         mint,
         vault: associatedTokenAddress(p.order, mint, tokenProgram),
-        buyerToken: associatedTokenAddress(this.buyerOf(order), mint, tokenProgram),
-        sellerToken: associatedTokenAddress(order.seller, mint, tokenProgram),
+        buyerToken: buyerAta.address,
+        sellerToken: sellerAta.address,
         treasury: config.treasury,
         tokenProgram,
       })
       .instruction();
     // The arbiter pays for this one: it never goes through the sponsor (03 §4).
-    return this.tx([ix], p.arbiter);
+    return this.tx([buyerAta.create, sellerAta.create, ix], p.arbiter);
   }
 
   async buildCloseOrderTx(p: BuildCloseOrderParams): Promise<Transaction> {

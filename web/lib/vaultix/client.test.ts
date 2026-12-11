@@ -1,7 +1,7 @@
 // The real client against a fake cluster: every sponsored builder must produce
 // a transaction the sponsor (B-03) accepts, with the accounts the program expects.
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { Keypair, PublicKey, type Connection, type Transaction } from "@solana/web3.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../server/errors";
@@ -84,7 +84,16 @@ const ctx = (user: Keypair) => ({
   userPubkeys: [user.publicKey.toBase58()],
   programId,
   usdcMint: mint,
+  readOrder: (address: PublicKey) => client.getOrder(address),
 });
+
+function expectRecovery(tx: Transaction, payer: PublicKey, owners: PublicKey[]) {
+  expect(tx.instructions).toHaveLength(owners.length + 1);
+  expect(tx.instructions.slice(0, -1)).toEqual(owners.map((owner) =>
+    createAssociatedTokenAccountIdempotentInstruction(payer, associatedTokenAddress(owner, mint), owner, mint, TOKEN_PROGRAM_ID),
+  ));
+  expect(tx.instructions.at(-1)?.programId).toEqual(programId);
+}
 
 function keysOf(tx: { instructions: { programId: PublicKey; keys: { pubkey: PublicKey }[] }[] }) {
   const ix = tx.instructions.find((i) => i.programId.equals(programId))!;
@@ -129,7 +138,7 @@ describe("AnchorVaultixClient builders pass the sponsor rules", () => {
     expect(tx.feePayer?.equals(feePayer.publicKey)).toBe(true);
     expect(tx.recentBlockhash).toBeTruthy();
     tx.partialSign(seller);
-    expect(validateSponsoredTx(tx, ctx(seller))).toEqual(["create_order"]);
+    await expect(validateSponsoredTx(tx, ctx(seller))).resolves.toEqual(["create_order"]);
     const keys = keysOf(tx);
     expect(keys[1]).toBe(feePayer.publicKey.toBase58()); // payer
     expect(keys[4]).toBe(order.toBase58());
@@ -143,15 +152,16 @@ describe("AnchorVaultixClient builders pass the sponsor rules", () => {
     ]) {
       const tx = await build();
       tx.partialSign(buyer);
-      expect(validateSponsoredTx(tx, ctx(buyer))).toHaveLength(1);
+      await expect(validateSponsoredTx(tx, ctx(buyer))).resolves.toHaveLength(1);
       expect(keysOf(tx)).toContain(associatedTokenAddress(buyer.publicKey, mint).toBase58());
     }
   });
 
   it("confirm_receipt pays the seller's ATA and the config treasury", async () => {
     const tx = await client.buildConfirmReceiptTx({ order, buyer: buyer.publicKey });
+    expectRecovery(tx, feePayer.publicKey, [seller.publicKey]);
     tx.partialSign(buyer);
-    expect(validateSponsoredTx(tx, ctx(buyer))).toEqual(["confirm_receipt"]);
+    await expect(validateSponsoredTx(tx, ctx(buyer))).resolves.toEqual(["confirm_receipt"]);
     const keys = keysOf(tx);
     expect(keys[5]).toBe(associatedTokenAddress(seller.publicKey, mint).toBase58());
     expect(keys[6]).toBe(config.treasury.toBase58());
@@ -159,28 +169,38 @@ describe("AnchorVaultixClient builders pass the sponsor rules", () => {
 
   it("release and refund_unshipped need no user signature", async () => {
     const release = await client.buildReleaseTx({ order });
-    expect(validateSponsoredTx(release, ctx(buyer))).toEqual(["release"]);
+    expectRecovery(release, feePayer.publicKey, [seller.publicKey]);
+    await expect(validateSponsoredTx(release, ctx(buyer))).resolves.toEqual(["release"]);
     accounts.set(order.toBase58(), { owner: programId, data: Buffer.from(encodeOrder(orderAccount({ status: "Paid" }))) });
     const refund = await client.buildRefundUnshippedTx({ order });
-    expect(validateSponsoredTx(refund, ctx(buyer))).toEqual(["refund_unshipped"]);
+    expectRecovery(refund, feePayer.publicKey, [buyer.publicKey]);
+    await expect(validateSponsoredTx(refund, ctx(buyer))).resolves.toEqual(["refund_unshipped"]);
     expect(keysOf(refund)[3]).toBe(associatedTokenAddress(buyer.publicKey, mint).toBase58());
   });
 
   it("mark_shipped and close_order (rent back to the order's rent payer)", async () => {
     const ship = await client.buildMarkShippedTx({ order, seller: seller.publicKey, trackingHash: new Uint8Array(32) });
     ship.partialSign(seller);
-    expect(validateSponsoredTx(ship, ctx(seller))).toEqual(["mark_shipped"]);
+    await expect(validateSponsoredTx(ship, ctx(seller))).resolves.toEqual(["mark_shipped"]);
 
     const close = await client.buildCloseOrderTx({ order, authority: seller.publicKey });
     close.partialSign(seller);
-    expect(validateSponsoredTx(close, ctx(seller))).toEqual(["close_order"]);
+    await expect(validateSponsoredTx(close, ctx(seller))).resolves.toEqual(["close_order"]);
     expect(keysOf(close)[4]).toBe(rentPayer.toBase58());
   });
 
   it("resolve_dispute is paid by the arbiter and never sponsored", async () => {
     const tx = await client.buildResolveDisputeTx({ order, arbiter: arbiter.publicKey, buyerShareBps: 5_000 });
+    expectRecovery(tx, arbiter.publicKey, [buyer.publicKey, seller.publicKey]);
     expect(tx.feePayer?.equals(arbiter.publicKey)).toBe(true);
     tx.partialSign(arbiter);
-    expect(() => validateSponsoredTx(tx, ctx(arbiter))).toThrow(ApiError);
+    await expect(validateSponsoredTx(tx, ctx(arbiter))).rejects.toThrow(ApiError);
+  });
+
+  it("cannot build a refund or dispute payout without an order buyer", async () => {
+    accounts.set(order.toBase58(), { owner: programId, data: Buffer.from(encodeOrder(orderAccount({ buyer: null }))) });
+    await expect(client.buildRefundUnshippedTx({ order })).rejects.toThrow("Order has no buyer yet");
+    await expect(client.buildResolveDisputeTx({ order, arbiter: arbiter.publicKey, buyerShareBps: 5_000 }))
+      .rejects.toThrow("Order has no buyer yet");
   });
 });

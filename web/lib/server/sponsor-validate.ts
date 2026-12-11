@@ -1,6 +1,6 @@
 /**
- * Anti-abuse rules for `/api/tx/sponsor` (specs/01-arquitectura.md §6). Pure:
- * takes the decoded transaction and the caller's accounts, throws `ApiError`
+ * Anti-abuse rules for `/api/tx/sponsor` (specs/01-arquitectura.md §6).
+ * Takes the decoded transaction and the caller's accounts, throws `ApiError`
  * on the first violation. The fee payer co-signs only what passes here.
  */
 import {
@@ -14,7 +14,7 @@ import {
 
 import idl from "../vaultix/idl.json";
 import { MIN_WITHDRAW_UNITS, WITHDRAW_USDC } from "../withdraw";
-import { USDC_DECIMALS } from "../vaultix/contract";
+import { USDC_DECIMALS, type OrderAccount } from "../vaultix/contract";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   associatedTokenAddress,
@@ -73,6 +73,7 @@ export interface SponsorContext {
   userPubkeys: readonly string[];
   programId: PublicKey;
   usdcMint: PublicKey;
+  readOrder(address: PublicKey): Promise<Pick<OrderAccount, "mint" | "buyer" | "seller"> | null>;
 }
 
 function reject(message: string): never {
@@ -111,9 +112,8 @@ function checkAtaCreate(ix: TransactionInstruction, ctx: SponsorContext) {
   if (ix.data.length !== 1 || ix.data[0] !== ATA_CREATE_IDEMPOTENT || ix.keys.length !== 6) {
     reject("solo se permite crear cuentas de saldo de forma idempotente");
   }
-  const [, , owner, mint, system, tokenProgram] = ix.keys.map((k) => k.pubkey);
+  const [payer, address, owner, mint, system, tokenProgram] = ix.keys.map((k) => k.pubkey);
   if (!mint.equals(ctx.usdcMint)) reject("cuenta de saldo de otro token");
-  if (!ctx.userPubkeys.includes(owner.toBase58())) reject("cuenta de saldo de otra persona");
   if (!system.equals(SystemProgram.programId)) reject("cuenta de sistema inválida");
   if (!tokenProgram.equals(TOKEN_PROGRAM_ID) && !tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) {
     reject("programa de tokens inválido");
@@ -122,9 +122,10 @@ function checkAtaCreate(ix: TransactionInstruction, ctx: SponsorContext) {
   ix.keys.slice(1).forEach((k) => {
     if (k.pubkey.equals(ctx.feePayer)) reject("uso no permitido de la cuenta que paga");
   });
+  return { payer, address, owner, mint, tokenProgram };
 }
 
-function checkVaultix(ix: TransactionInstruction, ctx: SponsorContext): string {
+function checkVaultix(ix: TransactionInstruction, ctx: SponsorContext) {
   const def = SPONSORED.get(ix.data.subarray(0, 8).toString("hex"));
   if (!def) reject("instrucción no permitida");
   if (ix.keys.length !== def.accounts.length) reject("cuentas inesperadas");
@@ -134,7 +135,30 @@ function checkVaultix(ix: TransactionInstruction, ctx: SponsorContext): string {
       reject("uso no permitido de la cuenta que paga");
     }
   });
-  return def.name;
+  return def;
+}
+
+async function checkSettlementAta(
+  ata: ReturnType<typeof checkAtaCreate>,
+  ix: TransactionInstruction,
+  def: IdlInstruction,
+  ctx: SponsorContext,
+) {
+  const account = (name: string) => ix.keys[def.accounts.findIndex((a) => a.name === name)].pubkey;
+  const refund = def.name === "refund_unshipped";
+  if (!ata.payer.equals(ctx.feePayer)) reject("la cuenta de saldo debe pagarla Vaultix");
+  if (!ata.mint.equals(account("mint"))) reject("cuenta de saldo de otro token");
+  if (!ata.tokenProgram.equals(account("token_program"))) reject("programa de tokens inválido");
+  if (
+    !ata.address.equals(account(refund ? "buyer_token" : "seller_token")) ||
+    !ata.address.equals(associatedTokenAddress(ata.owner, ata.mint, ata.tokenProgram))
+  ) {
+    reject("cuenta de saldo distinta del destino de la orden");
+  }
+  const order = await ctx.readOrder(account("order"));
+  const recipient = refund ? order?.buyer : order?.seller;
+  if (!recipient?.equals(ata.owner)) reject("cuenta de saldo de otra persona");
+  if (!order?.mint.equals(ata.mint)) reject("cuenta de saldo de otro token");
 }
 
 function isTokenProgram(id: PublicKey): boolean {
@@ -201,7 +225,7 @@ function validateWithdraw(tx: Transaction, ctx: SponsorContext): void {
 }
 
 /** Returns the sponsored instruction names, or throws on the first broken rule. */
-export function validateSponsoredTx(tx: Transaction, ctx: SponsorContext): string[] {
+export async function validateSponsoredTx(tx: Transaction, ctx: SponsorContext): Promise<string[]> {
   if (!tx.feePayer?.equals(ctx.feePayer)) reject("la comisión la tiene que pagar Vaultix");
   if (tx.instructions.length === 0 || tx.instructions.length > MAX_INSTRUCTIONS) {
     reject("cantidad de instrucciones inválida");
@@ -227,22 +251,33 @@ export function validateSponsoredTx(tx: Transaction, ctx: SponsorContext): strin
   }
 
   // Rules 2 and 3: allowlisted programs, fee payer only in rent slots.
-  const names: string[] = [];
   const computeSeen = new Set<number>();
-  let programCalls = 0;
-  for (const ix of tx.instructions) {
+  const ataCreates: { ata: ReturnType<typeof checkAtaCreate>; index: number }[] = [];
+  const programCalls: { ix: TransactionInstruction; def: IdlInstruction; index: number }[] = [];
+  for (const [index, ix] of tx.instructions.entries()) {
     if (ix.programId.equals(ComputeBudgetProgram.programId)) {
       if (ix.keys.length !== 0) reject("instrucción de cómputo inválida");
       checkComputeBudget(ix, computeSeen);
     } else if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
-      checkAtaCreate(ix, ctx);
+      ataCreates.push({ ata: checkAtaCreate(ix, ctx), index });
     } else if (ix.programId.equals(ctx.programId)) {
-      names.push(checkVaultix(ix, ctx));
-      programCalls += 1;
+      programCalls.push({ ix, def: checkVaultix(ix, ctx), index });
     } else {
       reject("programa no permitido");
     }
   }
-  if (programCalls === 0) reject("no hay ninguna operación de Vaultix");
-  return names;
+  if (programCalls.length === 0) reject("no hay ninguna operación de Vaultix");
+  const settlement = programCalls.find(({ def }) =>
+    ["confirm_receipt", "release", "refund_unshipped"].includes(def.name),
+  );
+  if (settlement && ataCreates.length > 0) {
+    const [{ ata, index }] = ataCreates;
+    if (programCalls.length !== 1 || ataCreates.length !== 1 || index > settlement.index) {
+      reject("solo se puede crear la cuenta de destino antes de liquidar la orden");
+    }
+    await checkSettlementAta(ata, settlement.ix, settlement.def, ctx);
+  } else if (ataCreates.some(({ ata }) => !ctx.userPubkeys.includes(ata.owner.toBase58()))) {
+    reject("cuenta de saldo de otra persona");
+  }
+  return programCalls.map(({ def }) => def.name);
 }

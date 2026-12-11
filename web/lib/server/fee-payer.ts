@@ -7,13 +7,13 @@ import { Keypair, PublicKey, type Transaction } from "@solana/web3.js";
 import { CLUSTER } from "../solana-network";
 import { PROGRAM_ID } from "../vaultix/pdas";
 import type { AuthUser } from "./auth";
-import { serverConnection } from "./chain";
+import { readOrder, serverConnection } from "./chain";
 import { need, serverEnv } from "./env";
 import { ApiError } from "./errors";
 import { verifySigningRpc } from "./signing-rpc";
 import { supabaseAdmin } from "./supabase";
 import { WITHDRAW_DAILY_LIMIT, WITHDRAW_USDC, withdrawUsageKey } from "../withdraw";
-import { decodeTransaction, validateSponsoredTx } from "./sponsor-validate";
+import { decodeTransaction, validateSponsoredTx, type SponsorContext } from "./sponsor-validate";
 
 const DEFAULT_USDC_MINT = {
   devnet: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
@@ -44,6 +44,7 @@ export interface SponsorDeps {
   usdcMint: PublicKey;
   dailyLimit: number;
   verifyRpc(): Promise<void>;
+  readOrder: SponsorContext["readOrder"];
   /** Sponsored withdrawals per user per day (default WITHDRAW_DAILY_LIMIT). */
   withdrawDailyLimit?: number;
   /** Atomically increments and returns today's count for the user. */
@@ -60,11 +61,15 @@ function isBlockhashExpired(err: unknown): boolean {
 export function createSponsor(deps: SponsorDeps) {
   return async function sponsor(user: AuthUser, base64: unknown): Promise<{ signature: string }> {
     const tx: Transaction = decodeTransaction(base64);
-    const names = validateSponsoredTx(tx, {
+    const names = await validateSponsoredTx(tx, {
       feePayer: deps.feePayer.publicKey,
       userPubkeys: user.solanaPubkeys,
       programId: deps.programId,
       usdcMint: deps.usdcMint,
+      async readOrder(address) {
+        await deps.verifyRpc();
+        return deps.readOrder(address);
+      },
     });
 
     await deps.verifyRpc();
@@ -106,6 +111,7 @@ export function sponsorTransaction(user: AuthUser, base64: unknown) {
       usdcMint: new PublicKey(process.env.NEXT_PUBLIC_USDC_MINT || DEFAULT_USDC_MINT[CLUSTER]),
       dailyLimit: serverEnv().sponsorDailyLimit,
       verifyRpc: verifySigningRpc,
+      readOrder,
       async incrementUsage(privyUserId, day) {
         const { data, error } = await supabaseAdmin().rpc("increment_sponsor_usage", {
           p_user: privyUserId,
