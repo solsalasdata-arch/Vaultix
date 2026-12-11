@@ -161,7 +161,8 @@ La keypair del fee payer vive solo en `FEE_PAYER_SECRET_KEY` (env de servidor de
 | Variable | Dónde | Valor por defecto / nota |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SOLANA_CLUSTER` | web | `devnet` |
-| `NEXT_PUBLIC_SOLANA_RPC` | web | URL de Helius devnet |
+| `NEXT_PUBLIC_SOLANA_RPC` | web | RPC público del cluster configurado si no se indica una URL propia |
+| `SOLANA_ALLOW_MAINNET` | server | `false`; activar explícitamente el patrocinador y el cron en mainnet-beta |
 | `NEXT_PUBLIC_PROGRAM_ID` | web | ID del programa desplegado |
 | `NEXT_PUBLIC_USDC_MINT` | web | Mint de USDC devnet de Circle |
 | `NEXT_PUBLIC_FEE_PAYER_PUBKEY` | web | Pubkey del fee payer |

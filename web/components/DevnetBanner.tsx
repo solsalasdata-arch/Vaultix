@@ -1,7 +1,8 @@
+import { CLUSTER } from "@/lib/solana-network";
+
 /** Fixed test-mode bar (05 §8), visible while the cluster is not mainnet-beta. */
 export function DevnetBanner() {
-  const cluster = process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet";
-  if (cluster === "mainnet-beta") return null;
+  if (CLUSTER === "mainnet-beta") return null;
 
   return (
     <div

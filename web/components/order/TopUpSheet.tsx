@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/Feedback";
 import { Sheet } from "@/components/ui/Sheet";
 import { useToast } from "@/components/ui/Toast";
 import { formatUsdc } from "@/lib/amounts";
+import { CLUSTER } from "@/lib/solana-network";
 import { vaultixKeys } from "@/lib/tx/useVaultixTx";
 import { getVaultixClient, isMockClient } from "@/lib/vaultix/client";
 
@@ -23,7 +24,7 @@ export interface TopUpSheetProps {
 }
 
 const POLL_MS = 5_000;
-const isDevnet = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet") !== "mainnet-beta";
+const isDevnet = CLUSTER === "devnet";
 
 /** "Cargá saldo" (03 §5.3): address + QR, how to send USDC, polling every 5 s. */
 export function TopUpSheet({ open, onClose, owner, needed, onEnough }: TopUpSheetProps) {

@@ -7,6 +7,7 @@ import { ProtectedSeal } from "@/components/ProtectedSeal";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ButtonLink } from "@/components/ui/Button";
 import { formatUsdc } from "@/lib/amounts";
+import { CLUSTER } from "@/lib/solana-network";
 import type { OrderStatus } from "@/lib/vaultix/contract";
 
 type Holder = "buyer" | "vault" | "seller";
@@ -94,7 +95,7 @@ const TOP_UP: { title: string; detail: string }[] = [
   },
 ];
 
-const isDevnet = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet") !== "mainnet-beta";
+const isDevnet = CLUSTER === "devnet";
 
 const RULES = {
   buyer: [

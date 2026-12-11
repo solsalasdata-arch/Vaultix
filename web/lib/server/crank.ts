@@ -13,10 +13,11 @@ import type { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { activeDeadline } from "../deadlines";
 import { AnchorVaultixClient } from "../vaultix/client";
 import type { OrderAccount, OrderStatus } from "../vaultix/contract";
-import { readOrdersByStatus } from "./chain";
+import { readOrdersByStatus, serverConnection } from "./chain";
 import { need } from "./env";
 import { ApiError } from "./errors";
-import { parseSecretKey, solanaConnection } from "./fee-payer";
+import { parseSecretKey } from "./fee-payer";
+import { verifySigningRpc } from "./signing-rpc";
 
 export type CrankAction = "refund_unshipped" | "release" | "close_order";
 
@@ -26,6 +27,7 @@ export const CLOCK_MARGIN_SECS = 60n;
 export const MAX_ACTIONS_PER_RUN = 25;
 
 export interface CrankDeps {
+  verifyRpc(): Promise<void>;
   listByStatus(status: OrderStatus): Promise<{ address: PublicKey; account: OrderAccount }[]>;
   build(action: CrankAction, order: PublicKey): Promise<Transaction>;
   /** Signs with the fee payer, sends and confirms; returns the signature. */
@@ -60,13 +62,16 @@ export async function dueActions(deps: Pick<CrankDeps, "listByStatus" | "now">):
 
 export function createCrank(deps: CrankDeps) {
   return async function run() {
+    await deps.verifyRpc();
     const due = await dueActions(deps);
     const batch = due.slice(0, MAX_ACTIONS_PER_RUN);
     const results: CrankResult[] = [];
     // Sequential on purpose: one fee payer, no nonce races, easy to read in logs.
     for (const { order, action } of batch) {
       try {
-        const signature = await deps.signAndSend(await deps.build(action, order));
+        const tx = await deps.build(action, order);
+        await deps.verifyRpc();
+        const signature = await deps.signAndSend(tx);
         results.push({ order: order.toBase58(), action, signature });
       } catch (err) {
         results.push({ order: order.toBase58(), action, error: err instanceof Error ? err.message : String(err) });
@@ -95,10 +100,11 @@ export function verifyCronAuth(req: Request, secret: string | undefined): void {
 }
 
 function defaultDeps(): CrankDeps {
-  const connection = solanaConnection();
+  const connection = serverConnection();
   const feePayer: Keypair = parseSecretKey(need("feePayerSecretKey"));
   const client = new AnchorVaultixClient({ connection, feePayer: feePayer.publicKey });
   return {
+    verifyRpc: verifySigningRpc,
     listByStatus: readOrdersByStatus,
     build(action, order) {
       if (action === "refund_unshipped") return client.buildRefundUnshippedTx({ order });

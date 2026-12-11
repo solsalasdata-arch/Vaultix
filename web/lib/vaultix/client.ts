@@ -9,7 +9,6 @@
 import { BN, Program, utils, type Provider } from "@anchor-lang/core";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction } from "@solana/spl-token";
 import {
-  clusterApiUrl,
   Connection,
   PublicKey,
   SystemProgram,
@@ -18,6 +17,7 @@ import {
   type TransactionInstruction,
 } from "@solana/web3.js";
 
+import { RPC_URL } from "../solana-network";
 import {
   ORDER_STATUSES,
   USDC_DECIMALS,
@@ -355,10 +355,6 @@ export class AnchorVaultixClient implements VaultixClient {
 export { USE_MOCK };
 
 
-export function solanaRpcUrl(): string {
-  return process.env.NEXT_PUBLIC_SOLANA_RPC || clusterApiUrl("devnet");
-}
-
 let client: VaultixClient | undefined;
 
 /** One client per page load: the mock keeps its in-memory state across hooks. */
@@ -370,7 +366,7 @@ export function getVaultixClient(): VaultixClient {
       const feePayer = process.env.NEXT_PUBLIC_FEE_PAYER_PUBKEY;
       if (!feePayer) throw new Error("NEXT_PUBLIC_FEE_PAYER_PUBKEY is required when NEXT_PUBLIC_USE_MOCK=false");
       client = new AnchorVaultixClient({
-        connection: new Connection(solanaRpcUrl(), "confirmed"),
+        connection: new Connection(RPC_URL, "confirmed"),
         feePayer: new PublicKey(feePayer),
       });
     }
@@ -381,4 +377,3 @@ export function getVaultixClient(): VaultixClient {
 export function isMockClient(c: VaultixClient): c is MockVaultixClient {
   return "applyTransaction" in c;
 }
-

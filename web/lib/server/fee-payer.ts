@@ -1,19 +1,24 @@
 /**
- * The devnet fee payer and the sponsor flow (specs/01-arquitectura.md §5.1, §6):
- * validate → count against the daily limit → co-sign → send.
+ * The sponsor flow (specs/01-arquitectura.md §5.1, §6):
+ * validate → verify network → count against the daily limit → co-sign → send.
  */
-import { clusterApiUrl, Connection, Keypair, PublicKey, type Transaction } from "@solana/web3.js";
+import { Keypair, PublicKey, type Transaction } from "@solana/web3.js";
 
+import { CLUSTER } from "../solana-network";
 import { PROGRAM_ID } from "../vaultix/pdas";
 import type { AuthUser } from "./auth";
+import { serverConnection } from "./chain";
 import { need, serverEnv } from "./env";
 import { ApiError } from "./errors";
+import { verifySigningRpc } from "./signing-rpc";
 import { supabaseAdmin } from "./supabase";
 import { WITHDRAW_DAILY_LIMIT, WITHDRAW_USDC, withdrawUsageKey } from "../withdraw";
 import { decodeTransaction, validateSponsoredTx } from "./sponsor-validate";
 
-/** Circle's devnet USDC, when `NEXT_PUBLIC_USDC_MINT` is unset. */
-const DEFAULT_USDC_MINT = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+const DEFAULT_USDC_MINT = {
+  devnet: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+  "mainnet-beta": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+};
 
 export function parseSecretKey(json: string): Keypair {
   let bytes: unknown;
@@ -38,6 +43,7 @@ export interface SponsorDeps {
   programId: PublicKey;
   usdcMint: PublicKey;
   dailyLimit: number;
+  verifyRpc(): Promise<void>;
   /** Sponsored withdrawals per user per day (default WITHDRAW_DAILY_LIMIT). */
   withdrawDailyLimit?: number;
   /** Atomically increments and returns today's count for the user. */
@@ -60,6 +66,8 @@ export function createSponsor(deps: SponsorDeps) {
       programId: deps.programId,
       usdcMint: deps.usdcMint,
     });
+
+    await deps.verifyRpc();
 
     // Rule 4: counted before sending, so failed attempts count too.
     const count = await deps.incrementUsage(user.privyUserId, utcDay(deps.now?.()));
@@ -87,24 +95,17 @@ export function createSponsor(deps: SponsorDeps) {
   };
 }
 
-export function solanaConnection(): Connection {
-  // AGENTS.md: the fee payer is devnet-only; refuse to run it against mainnet.
-  if (process.env.NEXT_PUBLIC_SOLANA_CLUSTER === "mainnet-beta") {
-    throw new Error("The sponsor fee payer is devnet-only");
-  }
-  return new Connection(process.env.NEXT_PUBLIC_SOLANA_RPC || clusterApiUrl("devnet"), "confirmed");
-}
-
 let defaultSponsor: ReturnType<typeof createSponsor> | undefined;
 
 export function sponsorTransaction(user: AuthUser, base64: unknown) {
   if (!defaultSponsor) {
-    const connection = solanaConnection();
+    const connection = serverConnection();
     defaultSponsor = createSponsor({
       feePayer: parseSecretKey(need("feePayerSecretKey")),
       programId: PROGRAM_ID,
-      usdcMint: new PublicKey(process.env.NEXT_PUBLIC_USDC_MINT || DEFAULT_USDC_MINT),
+      usdcMint: new PublicKey(process.env.NEXT_PUBLIC_USDC_MINT || DEFAULT_USDC_MINT[CLUSTER]),
       dailyLimit: serverEnv().sponsorDailyLimit,
+      verifyRpc: verifySigningRpc,
       async incrementUsage(privyUserId, day) {
         const { data, error } = await supabaseAdmin().rpc("increment_sponsor_usage", {
           p_user: privyUserId,

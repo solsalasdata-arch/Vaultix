@@ -16,6 +16,7 @@ import { WITHDRAW_DAILY_LIMIT, WITHDRAW_USDC } from "../withdraw";
 import type { AuthUser } from "./auth";
 import { ApiError } from "./errors";
 import { createSponsor, parseSecretKey, utcDay } from "./fee-payer";
+import { createSigningRpcVerifier } from "./signing-rpc";
 import { decodeTransaction, validateSponsoredTx, type SponsorContext } from "./sponsor-validate";
 
 const programId = new PublicKey(idl.address);
@@ -221,13 +222,14 @@ describe("createSponsor: rule 4 (daily limit) and sending", () => {
 
   type SendFn = (raw: Buffer) => Promise<string>;
 
-  function setup(count: number, send = vi.fn<SendFn>(async () => "sig123")) {
+  function setup(count: number, send = vi.fn<SendFn>(async () => "sig123"), verifyRpc = async () => {}) {
     const incrementUsage = vi.fn(async () => count);
     const sponsor = createSponsor({
       feePayer,
       programId,
       usdcMint,
       dailyLimit: 20,
+      verifyRpc,
       incrementUsage,
       send,
       now: () => new Date("2026-11-05T23:59:59Z"),
@@ -241,6 +243,21 @@ describe("createSponsor: rule 4 (daily limit) and sending", () => {
     expect(incrementUsage).toHaveBeenCalledWith("did:privy:ana", "2026-11-05");
     const sent = Transaction.from(send.mock.calls[0][0]);
     expect(sent.verifySignatures(true)).toBe(true);
+  });
+
+  it("does not co-sign, consume quota or send when the RPC cluster does not match", async () => {
+    const verify = createSigningRpcVerifier({ getGenesisHash: async () => blockhash }, "devnet");
+    const { sponsor, incrementUsage, send } = setup(1, undefined, verify);
+    const transaction = wire();
+    const partialSign = vi.spyOn(Transaction.prototype, "partialSign");
+    try {
+      await expect(sponsor(user, transaction)).rejects.toThrow("genesis hash does not match devnet");
+      expect(partialSign).not.toHaveBeenCalled();
+      expect(incrementUsage).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      partialSign.mockRestore();
+    }
   });
 
   it("refuses once the limit is exceeded, without sending", async () => {
@@ -360,6 +377,7 @@ describe("createSponsor: withdrawal daily cap", () => {
       programId,
       usdcMint,
       dailyLimit: 20,
+      verifyRpc: async () => {},
       incrementUsage,
       send,
       now: () => new Date("2026-11-09T12:00:00Z"),

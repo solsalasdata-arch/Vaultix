@@ -14,7 +14,8 @@ import { useToast } from "@/components/ui/Toast";
 
 import { sponsorTransaction } from "../api";
 import { useSession } from "../auth/session";
-import { getVaultixClient, isMockClient, solanaRpcUrl } from "../vaultix/client";
+import { RPC_URL } from "../solana-network";
+import { getVaultixClient, isMockClient } from "../vaultix/client";
 import type { VaultixClient } from "../vaultix/contract";
 import { txErrorMessage } from "./errors";
 import { needsSignatureFrom, runTx, type TxPhase, type TxSteps } from "./run";
@@ -48,7 +49,7 @@ const BUSY: readonly TxPhase[] = ["signing", "sending", "confirming"];
 
 let connection: Connection | undefined;
 function rpc(): Connection {
-  connection ??= new Connection(solanaRpcUrl(), "confirmed");
+  connection ??= new Connection(RPC_URL, "confirmed");
   return connection;
 }
 

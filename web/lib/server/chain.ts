@@ -3,8 +3,9 @@
  * Anchor runtime. Owner-checked: an account not owned by the program is null.
  */
 import { utils } from "@anchor-lang/core";
-import { clusterApiUrl, Connection, type PublicKey } from "@solana/web3.js";
+import { Connection, type PublicKey } from "@solana/web3.js";
 
+import { RPC_URL } from "../solana-network";
 import { ORDER_STATUSES, type ConfigAccount, type OrderAccount } from "../vaultix/contract";
 import { decodeConfigAccount, decodeOrderAccount, ORDER_DISCRIMINATOR, ORDER_OFFSETS } from "../vaultix/decode";
 import { configPda, PROGRAM_ID } from "../vaultix/pdas";
@@ -12,7 +13,7 @@ import { configPda, PROGRAM_ID } from "../vaultix/pdas";
 let connection: Connection | undefined;
 
 export function serverConnection(): Connection {
-  connection ??= new Connection(process.env.NEXT_PUBLIC_SOLANA_RPC || clusterApiUrl("devnet"), "confirmed");
+  connection ??= new Connection(RPC_URL, "confirmed");
   return connection;
 }
 

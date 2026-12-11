@@ -43,12 +43,14 @@ Plan sugerido: una **beta con tope bajo** (50–100 USDC por orden), con pocos v
 - [ ] **Vercel**, variables de Production:
   - `NEXT_PUBLIC_SOLANA_CLUSTER=mainnet-beta`
   - `NEXT_PUBLIC_SOLANA_RPC` (Helius mainnet)
+  - `NEXT_PUBLIC_USE_MOCK=false`
   - `NEXT_PUBLIC_PROGRAM_ID` (el nuevo)
   - `NEXT_PUBLIC_USDC_MINT` (el de Circle)
   - `FEE_PAYER_SECRET_KEY` y `NEXT_PUBLIC_FEE_PAYER_PUBKEY` (el fee payer nuevo)
   - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` (el proyecto nuevo)
   - `HELIUS_API_KEY` y un `HELIUS_WEBHOOK_AUTH` nuevo
   - `CRON_SECRET` nuevo
+- [ ] Habilitar `SOLANA_ALLOW_MAINNET=true` (solo servidor, sin prefijo `NEXT_PUBLIC_`) al aprobar el despliegue. El patrocinador y el cron no firman si falta este permiso en mainnet o si el hash de génesis del RPC no coincide con la red configurada.
 - [ ] Revisar que los scripts que hoy rechazan mainnet (`backfill-events`, `set-deadlines`) tengan una versión explícita para mainnet o queden solo para devnet.
 - [ ] **Cron** diario (`/api/cron/crank`) activo y con alerta si falla.
 

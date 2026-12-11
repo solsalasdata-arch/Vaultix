@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OrderAccount, OrderStatus } from "../vaultix/contract";
 import { CLOCK_MARGIN_SECS, createCrank, dueActions, MAX_ACTIONS_PER_RUN, verifyCronAuth, type CrankDeps } from "./crank";
 import { ApiError } from "./errors";
+import { createSigningRpcVerifier } from "./signing-rpc";
 
 const NOW = 2_000_000_000n;
 const SHIP = 432_000n;
@@ -38,6 +39,7 @@ function order(status: OrderStatus, patch: Partial<OrderAccount> = {}): { addres
 
 function deps(byStatus: Partial<Record<OrderStatus, ReturnType<typeof order>[]>>, overrides: Partial<CrankDeps> = {}): CrankDeps {
   return {
+    verifyRpc: async () => {},
     listByStatus: async (s) => byStatus[s] ?? [],
     build: async () => new Transaction(),
     signAndSend: vi.fn(async () => "sig"),
@@ -79,6 +81,32 @@ describe("dueActions", () => {
 });
 
 describe("crank run", () => {
+  it("does not read orders or reach the signer if the RPC cluster does not match", async () => {
+    const verifyRpc = createSigningRpcVerifier({ getGenesisHash: async () => "" }, "devnet");
+    const listByStatus = vi.fn(async () => [order("Released")]);
+    const signAndSend = vi.fn(async () => "sig");
+    await expect(createCrank(deps({}, { verifyRpc, listByStatus, signAndSend }))()).rejects.toThrow(
+      "genesis hash does not match devnet",
+    );
+    expect(listByStatus).not.toHaveBeenCalled();
+    expect(signAndSend).not.toHaveBeenCalled();
+  });
+
+  it("verifies the network and returns an empty summary when nothing is due", async () => {
+    const verifyRpc = vi.fn(async () => {});
+    const run = createCrank(deps({}, { verifyRpc }));
+    await expect(run()).resolves.toMatchObject({ due: 0, attempted: 0, failed: 0, results: [] });
+    expect(verifyRpc).toHaveBeenCalledOnce();
+  });
+
+  it("does not sign if verification fails after building a transaction", async () => {
+    const verifyRpc = vi.fn<CrankDeps["verifyRpc"]>().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("RPC mismatch"));
+    const signAndSend = vi.fn(async () => "sig");
+    const run = createCrank(deps({ Released: [order("Released")] }, { verifyRpc, signAndSend }));
+    await expect(run()).resolves.toMatchObject({ attempted: 1, failed: 1, results: [{ error: "RPC mismatch" }] });
+    expect(signAndSend).not.toHaveBeenCalled();
+  });
+
   it("keeps going when one order fails and reports a summary", async () => {
     const a = order("Paid", { paidAt: 0n });
     const b = order("Shipped", { shippedAt: 0n });

@@ -6,14 +6,28 @@ import { clusterApiUrl } from "@solana/web3.js";
 
 export type Cluster = "devnet" | "mainnet-beta";
 
-export const CLUSTER: Cluster =
-  process.env.NEXT_PUBLIC_SOLANA_CLUSTER === "mainnet-beta" ? "mainnet-beta" : "devnet";
+export function resolveSolanaNetwork(clusterValue?: string, rpcValue?: string): {
+  cluster: Cluster;
+  rpcUrl: string;
+  rpcWsUrl: string;
+  privyChain: "solana:mainnet" | "solana:devnet";
+} {
+  const cluster = clusterValue === undefined ? "devnet" : clusterValue;
+  if (cluster !== "devnet" && cluster !== "mainnet-beta") {
+    throw new Error("NEXT_PUBLIC_SOLANA_CLUSTER must be devnet or mainnet-beta");
+  }
+  const rpcUrl = rpcValue?.trim() || clusterApiUrl(cluster);
+  return {
+    cluster,
+    rpcUrl,
+    rpcWsUrl: rpcUrl.replace(/^http/, "ws"),
+    privyChain: cluster === "mainnet-beta" ? "solana:mainnet" : "solana:devnet",
+  };
+}
 
-/** HTTP RPC: NEXT_PUBLIC_SOLANA_RPC, else the public endpoint of the cluster. */
-export const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC || clusterApiUrl(CLUSTER);
-
-/** WebSocket RPC for subscriptions, derived from the HTTP one. */
-export const RPC_WS_URL = RPC_URL.replace(/^http/, "ws");
-
-/** Privy signs for this chain; without it, it assumes mainnet. */
-export const PRIVY_SOLANA_CHAIN = CLUSTER === "mainnet-beta" ? "solana:mainnet" : "solana:devnet";
+export const {
+  cluster: CLUSTER,
+  rpcUrl: RPC_URL,
+  rpcWsUrl: RPC_WS_URL,
+  privyChain: PRIVY_SOLANA_CHAIN,
+} = resolveSolanaNetwork(process.env.NEXT_PUBLIC_SOLANA_CLUSTER, process.env.NEXT_PUBLIC_SOLANA_RPC);
